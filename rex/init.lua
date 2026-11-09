@@ -206,50 +206,17 @@ rex.bind("alt+d", "pane.split", { direction = "right" })
 rex.bind("alt+shift+d", "pane.split", { direction = "down" })
 rex.bind("alt+shift+=", "pane.balance")
 
--- New tab right after the current one, like tmux's `new-window -a`. Rex only
--- adds tabs at the end, so the tab is created there and then moved; the app
--- is then told to show it by position, because it doesn't follow the
--- server's idea of the active tab. Plain `new-window` (at the end) stays
--- Rex's own client.tab.new.
-rex.action({
-	name = "tab_new_next",
-	title = "New Tab Next to Current",
-	run = function(ctx)
-		-- Only the app's own actions here. Creating and moving the tab on the
-		-- server, then asking the app to show it, got the app out of step: it
-		-- showed the wrong tab about half the time. The app runs queued actions
-		-- in order, so each move applies to the tab the previous step showed.
-		--
-		-- The server is only asked how many tabs follow the current one. The
-		-- current tab is the one holding the focused pane; the server's
-		-- active_window_id isn't kept in sync with the tab the app shows.
-		local view = assert(rex.session.view({}))
-		local current_idx = nil
-
-		for i, w in ipairs(view.windows) do
-			for _, layer in ipairs(w.layers or {}) do
-				for _, block in ipairs(layer.blocks or {}) do
-					if block.block_id == ctx.block_id then
-						current_idx = i
-					end
-				end
-			end
-		end
-
-		-- New Tab adds the tab at the end and shows it. Moving it back past
-		-- every tab after the current one puts it right after the current one.
-		rex.client.queue("client.tab.new", {})
-		local tabs_after = current_idx and (#view.windows - current_idx) or 0
-		for _ = 1, tabs_after do
-			rex.client.queue("client.tab.move.backward", {})
-		end
-	end,
-})
-
-rex.bind("cmd+t", "tab_new_next")
-rex.bind("alt+t", "tab_new_next")
+-- tmux's `new-window -a` (next to the current tab) and plain `new-window` (at
+-- the end) both become Rex's own new tab, which goes at the end. Opening it
+-- next to the current tab by moving it there afterwards was unreliable.
+rex.bind("alt+t", "client.tab.new")
 rex.bind("alt+shift+t", "client.tab.new")
 rex.bind("shift+cmd+t", "client.tab.new")
+
+-- Reorder tabs. These replace Rex's defaults on shift+cmd+left/right (split
+-- left / right); cmd+d still splits right.
+rex.bind("shift+cmd+left", "client.tab.move.backward")
+rex.bind("shift+cmd+right", "client.tab.move.forward")
 
 -- The same actions as Rex's defaults on ctrl+tab and ctrl+shift+tab, which
 -- stay as they are.
