@@ -1,22 +1,25 @@
 #!/usr/bin/env fish
 
-# Pick a git repository under ~/Developer with fzf and write its path to the
-# file given as the first argument. The `sessionizer` action in rex/init.lua
-# runs this in a popup, waits for it to exit, and then creates or switches to
-# the session; that part can't happen here, because only an action may ask the
-# Rex app to switch sessions.
+# Rex port of tmux/bin/tmux-sessionizer: pick a git repository under
+# ~/Developer with fzf, then switch to its session, creating it first if
+# needed. The `sessionizer` action in rex/init.lua runs this in a popup.
 #
-# Repository discovery is the same as tmux/bin/tmux-sessionizer's, except for
+# Everything happens here rather than in the action, because a Rex action
+# that waits blocks every key press behind it, including the ones meant for
+# this fzf. Switching sessions from outside an action needs Remote Control
+# (Rex Settings > Server > Client Info).
+#
+# Repository discovery is the same as tmux-sessionizer's, except for
 # `--prune`, which stops fd from descending into a repository once its `.git`
 # is found (seconds faster on a large ~/Developer).
 
-set -l out $argv[1]
-if test -z "$out"
-    echo "usage: rex-sessionizer OUTPUT_FILE" >&2
-    exit 2
-end
+# The popup inherits REX_SERVER etc. from Rex, but not necessarily a PATH
+# containing `rex`.
+set -l rex "$REX_BIN_DIR/rex"
+test -x "$rex"; or set rex rex
 
-fd -H -t d -t f -g ".git" --prune "$HOME/Developer" |
+set -l selected (
+    fd -H -t d -t f -g ".git" --prune "$HOME/Developer" |
     while read -l gitpath
         if test -d "$gitpath"
             dirname "$gitpath"
@@ -26,4 +29,37 @@ fd -H -t d -t f -g ".git" --prune "$HOME/Developer" |
             set -l gitdir (string replace "gitdir: " "" (cat "$gitpath"))
             echo $gitdir | string replace -r '/\.git/worktrees/.*' ''
         end
-    end | sort -u | fzf >$out
+    end | sort -u | fzf
+)
+test -n "$selected"; or exit 0
+
+# Same naming as tmux-sessionizer: the directory name, dots replaced.
+set -l name (basename "$selected" | string replace -a "." "_")
+
+set -l session_id ($rex session ls --json | jq -r --arg name "$name" \
+    '.sessions[] | select(.label == $name) | .session_id' | head -n 1)
+
+if test -z "$session_id"
+    set session_id ($rex new "$name" -c "$selected" --json | jq -r .session_id)
+end
+
+if test -z "$session_id"
+    echo "Could not create session $name." >&2
+    read -P "Press enter to close. " -l _
+    exit 1
+end
+
+# Make the new session the "last session" target, as the switch below isn't
+# a Rex key action and so doesn't record itself (see rex/init.lua).
+if set -q REX_SESSION
+    $rex do session_last_record --args (jq -nc --arg from "$REX_SESSION" --arg to "$session_id" \
+        '{from: $from, to: $to}') >/dev/null 2>&1
+end
+
+$rex do session.select session_id="$session_id" >/dev/null 2>&1
+or begin
+    echo "Created session $name, but could not switch to it." >&2
+    echo "Turn on Remote Control in Rex Settings > Server > Client Info," >&2
+    echo "or press alt+space alt+space to jump there." >&2
+    read -P "Press enter to close. " -l _
+end

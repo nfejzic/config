@@ -121,6 +121,25 @@ rex.action{
   end,
 }
 
+-- Counts the panes in the tab (a Rex "window") holding `block_id`, floating
+-- ones included, so closing a popup over a single pane closes only the popup.
+-- Returns nil when the layout can't be read, and the caller then falls back
+-- to closing just the pane.
+local function panes_in_tab(block_id)
+  local view = rex.session.view{}
+  for _, window in ipairs(view and view.windows or {}) do
+    local count, found = 0, false
+    for _, layer in ipairs(window.layers or {}) do
+      for _, block in ipairs(layer.blocks or {}) do
+        count = count + 1
+        if block.block_id == block_id then found = true end
+      end
+    end
+    if found then return count end
+  end
+  return nil
+end
+
 rex.action{
   name = "smart_close",
   title = "Close Pane (Neovim-aware)",
@@ -129,6 +148,10 @@ rex.action{
     if nvim_in_foreground() then
       -- nvim maps <A-w> to :quit on its own window.
       rex.client.queue("pane.send_key", { key = "alt+w" })
+    elseif panes_in_tab(ctx.block_id) == 1 then
+      -- The last pane: close the whole tab, like tmux's kill-pane did when
+      -- it took the window with it.
+      rex.client.queue("client.tab.close", {})
     else
       rex.client.queue("pane.close", {})
     end
@@ -301,17 +324,14 @@ rex.bind("alt+space>alt+space", "session_last")
 -- ==============================================================================
 
 -- Pick a repository with fzf in a popup, then switch to its session, creating
--- it first if needed. The picking runs in rex/bin/rex-sessionizer, but the
--- switching must happen here: the app only accepts `session.select` from a key
--- or the palette, unless Remote Control is turned on.
+-- it first if needed. All of that happens in rex/bin/rex-sessionizer; this
+-- action only opens the popup and returns at once.
 --
--- So this action opens the popup and waits for it to close. Rex limits an
--- action to 30 seconds, so it waits at most 25 seconds; take longer than that
--- to choose and the popup closes without switching.
-
-local REX = HOME .. "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
-local REX_SOCKET = "unix://" .. HOME:gsub(" ", "%%20") .. "/Library/Application%20Support/rex/server.sock"
-local SESSIONIZER = HOME .. "/.config/rex/bin/rex-sessionizer"
+-- It must not wait for the popup: the app sends key presses and actions to
+-- the server one at a time, so an action that waits holds back every key
+-- typed meanwhile, including the ones meant for fzf, which then never
+-- finishes. The script switches the app itself with `rex do session.select`,
+-- which needs Remote Control (Settings > Server > Client Info).
 
 rex.action{
   name = "sessionizer",
@@ -319,65 +339,19 @@ rex.action{
   keywords = "sessionizer project repository fzf",
   run = function(ctx)
     remember_session(ctx.session_id)
+    open_popup({ HOME .. "/.config/rex/bin/rex-sessionizer" }, 0.8)
+  end,
+}
 
-    local out = os.tmpname()
-    local layer, err = rex.session.new_layer{
-      bounds = { 0.1, 0.1, 0.8, 0.8 },
-      focus = true,
-      layout = rex.layout.block{
-        flavor = "com.superlogical.terminal.shell",
-        options = { command = { SESSIONIZER, out } },
-      },
-    }
-    if err then
-      os.remove(out)
-      error("opening the sessionizer failed: " .. err)
-    end
-
-    -- The server runs this without the terminal's REX_* environment, so name
-    -- the socket and session explicitly.
-    local waited = rex.exec({
-      REX, "-S", REX_SOCKET, "wait", "-s", ctx.session_id, layer.block_ids[1], "--for", "25s",
-    }, { timeout = 27 })
-    if not waited or not waited.ok then
-      -- Out of time (or the wait failed): close the popup rather than leave
-      -- an fzf behind whose choice would be ignored.
-      rex.session.close_layer{ layer_id = layer.layer_id }
-    end
-
-    local f = io.open(out, "r")
-    local dir = f and f:read("*l")
-    if f then f:close() end
-    os.remove(out)
-    if not dir or dir == "" then return end
-
-    -- Same naming as tmux-sessionizer: the directory name, dots replaced.
-    local label = dir:match("([^/]+)/?$"):gsub("%.", "_")
-
-    local target
-    local list = rex.call("session.list")
-    for _, s in ipairs(list and list.sessions or {}) do
-      if s.label == label then target = s.session_id end
-    end
-
-    if not target then
-      local created, cerr = rex.call("session.create", {
-        label = label,
-        initial_windows = {
-          {
-            layout = rex.layout.block{
-              flavor = "com.superlogical.terminal.shell",
-              options = { cwd = dir },
-            },
-          },
-        },
-      })
-      if cerr then error("creating session " .. label .. " failed: " .. cerr) end
-      target = created.session_id
-    end
-
-    remember_session(target)
-    rex.client.queue("session.select", { session_id = target })
+-- Lets the sessionizer script add its switch to the session history, since a
+-- switch from the CLI isn't a key action and isn't recorded otherwise.
+rex.action{
+  name = "session_last_record",
+  title = "Record Session Switch",
+  args = { from = "string", to = "string" },
+  run = function(ctx, args)
+    remember_session(args.from)
+    remember_session(args.to)
   end,
 }
 
