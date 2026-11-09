@@ -23,17 +23,18 @@ end
 function __tw_prompt --on-event fish_prompt
     test -f "$__tw_db"; or return
 
-    set -l mtime (path mtime -- "$__tw_db")
     set -l now (date +%s)
-    if test "$mtime" = "$__tw_mtime"; and test (math $now - $__tw_checked_at) -lt 60
+    if test (path mtime -- "$__tw_db") = "$__tw_mtime"; and test (math $now - $__tw_checked_at) -lt 60
         return
     end
-    set -g __tw_mtime $mtime
-    set -g __tw_checked_at $now
-
     set -l wip (__tw_count +ACTIVE count)
     set -l todo (__tw_count +PENDING -WAITING count)
     set -l over (__tw_count +OVERDUE count)
+
+    # Even a read-only `task count` writes to the database, so the mtime is
+    # taken after the queries; taken before, it would never match again.
+    set -g __tw_mtime (path mtime -- "$__tw_db")
+    set -g __tw_checked_at $now
 
     for pair in TW_WIP:$wip TW_TODO:$todo TW_OVERDUE:$over
         set -l kv (string split : $pair)
