@@ -188,10 +188,31 @@ rex.bind("alt+t", "client.tab.new")
 rex.bind("alt+shift+t", "client.tab.new")
 rex.bind("shift+cmd+t", "client.tab.new")
 
-rex.bind("alt+n", "client.tab.next")
-rex.bind("alt+p", "client.tab.previous")
-rex.bind("cmd+n", "client.tab.next")
-rex.bind("cmd+p", "client.tab.previous")
+-- Next / previous tab, wrapping around within the session, like tmux's
+-- next-window. Rex's own client.tab.next goes on into the next session from
+-- the last tab (or from the only one), which tmux never did.
+rex.action{
+  name = "tab_next",
+  title = "Next Tab in Session",
+  run = function(ctx)
+    remember_session(ctx.session_id)
+    rex.session.focus_next_window{ wrap = true }
+  end,
+}
+
+rex.action{
+  name = "tab_previous",
+  title = "Previous Tab in Session",
+  run = function(ctx)
+    remember_session(ctx.session_id)
+    rex.session.focus_previous_window{ wrap = true }
+  end,
+}
+
+rex.bind("alt+n", "tab_next")
+rex.bind("alt+p", "tab_previous")
+rex.bind("cmd+n", "tab_next")
+rex.bind("cmd+p", "tab_previous")
 
 -- Tabs by number. cmd+1 to cmd+8 already go to tabs 1 to 8 by default; only
 -- cmd+9 differs, because Rex sends it to the last tab and tmux to tab 9.
@@ -376,11 +397,13 @@ rex.action{
 
     -- Large scrollback comes back in parts: the first reply carries an `id`
     -- when more remains, and blob_read returns the rest piece by piece.
-    -- `vt` keeps the colors as escape sequences; rex/bin/scrollback.lua
-    -- renders them. `unwrap` joins lines the pane wrapped, so the popup can
-    -- wrap them at its own width.
+    -- `vt` keeps the colors as escape sequences, and `extra_palette` adds
+    -- the pane's palette; rex/bin/scrollback.lua turns both into highlights.
+    -- `unwrap` joins lines the pane wrapped, so the popup shows each as one
+    -- unwrapped line.
     local first, err = rex.block.call(TERMINAL, "format", {
       format = "vt",
+      extra_palette = true,
       trim = true,
       unwrap = true,
       max_bytes = 983040,
