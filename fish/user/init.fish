@@ -13,6 +13,10 @@ if status is-interactive; and test "$hostname" = zenith
     builtin source "$HOME/.config/fish/user/rectangle.fish"
 end
 
+if status is-interactive
+    builtin source "$HOME/.config/fish/user/taskwarrior.fish"
+end
+
 set -gx GPG_TTY (tty)
 
 if status is-interactive; and test -d $HOME/Developer/nix-template

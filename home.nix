@@ -32,6 +32,7 @@ in
     ./fish/init.nix
     ./ghostty/init.nix
     ./options.nix
+    ./rex/init.nix
     ./starship/init.nix
     ./task/init.nix
     ./tmux/init.nix

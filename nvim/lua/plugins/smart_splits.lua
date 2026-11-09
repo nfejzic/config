@@ -8,6 +8,19 @@ local config = function()
 	local smart_splits = require("smart-splits")
 	local keymaps = require("user.keymaps")
 
+	-- smart-splits has no Rex backend. Inside Rex, the Rex config sends
+	-- <A-hjkl> to nvim whenever nvim is in the foreground (see
+	-- rex/init.lua), so at the edge of nvim's own windows we hand the move
+	-- back to Rex instead of wrapping around.
+	local rex_bin_dir = os.getenv("REX_BIN_DIR")
+	if os.getenv("TERM_PROGRAM") == "rex" and rex_bin_dir then
+		smart_splits.setup({
+			at_edge = function(ctx)
+				vim.system({ rex_bin_dir .. "/rex", "focus", ctx.direction }, { detach = true })
+			end,
+		})
+	end
+
 	keymaps.set_keys({
 		{ "n", "<A-h>", smart_splits.move_cursor_left, "Move cursor to window on the left" },
 		{ "n", "<A-j>", smart_splits.move_cursor_down, "Move cursor to window on the left" },

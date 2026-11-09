@@ -1,0 +1,64 @@
+# Taskwarrior counts for the prompt, replacing the tmux status segment
+# (tmux/bin/tw-status.fish), which Rex has no counterpart for.
+#
+# Before each prompt this exports TW_WIP, TW_TODO and TW_OVERDUE, which the
+# starship `env_var` modules in starship/pure.toml print. A zero count is
+# erased so its module disappears. Inside Rex it also reports the counts as a
+# Program Status record (OSC 7501), which shows in Rex's Activity view.
+#
+# Three `task` calls take ~40ms, too slow for every prompt, so the counts are
+# cached and recomputed only when the task database changes, or once a minute
+# so that tasks becoming overdue show up even when nothing is edited.
+
+set -g __tw_db "$HOME/.local/share/task/taskchampion.sqlite3"
+set -g __tw_mtime ""
+set -g __tw_checked_at 0
+set -g __tw_reported ""
+
+function __tw_count
+    command task rc.verbose=nothing rc.confirmation=off $argv 2>/dev/null | string match -r '^\d+$'
+    or echo 0
+end
+
+function __tw_prompt --on-event fish_prompt
+    test -f "$__tw_db"; or return
+
+    set -l mtime (path mtime -- "$__tw_db")
+    set -l now (date +%s)
+    if test "$mtime" = "$__tw_mtime"; and test (math $now - $__tw_checked_at) -lt 60
+        return
+    end
+    set -g __tw_mtime $mtime
+    set -g __tw_checked_at $now
+
+    set -l wip (__tw_count +ACTIVE count)
+    set -l todo (__tw_count +PENDING -WAITING count)
+    set -l over (__tw_count +OVERDUE count)
+
+    for pair in TW_WIP:$wip TW_TODO:$todo TW_OVERDUE:$over
+        set -l kv (string split : $pair)
+        if test "$kv[2]" -gt 0
+            set -gx $kv[1] $kv[2]
+        else
+            set -e $kv[1]
+        end
+    end
+
+    # The record is only for Rex. Other terminals would print the escape
+    # sequence or ignore it, so it is not sent there at all.
+    test "$TERM_PROGRAM" = rex; or return
+
+    set -l msg "$wip in progress, $todo to do"
+    test "$over" -gt 0; and set msg "$msg, $over overdue"
+
+    # Resending an unchanged record could alert Rex again, so only changes go
+    # out. Overdue tasks report `error`, which Rex marks for attention;
+    # otherwise the record stays `idle`.
+    test "$msg" = "$__tw_reported"; and return
+    set -g __tw_reported $msg
+
+    set -l state idle
+    test "$over" -gt 0; and set state error
+    set -l b64 (printf '%s' $msg | base64 | string join '')
+    printf '\e]7501;state=%s:id=taskwarrior:app=taskwarrior:msg=%s\e\\' $state $b64
+end

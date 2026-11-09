@@ -6,6 +6,9 @@ $git_branch\
 $git_state\
 $git_status\
 $cmd_duration\
+${env_var.TW_WIP}\
+${env_var.TW_TODO}\
+${env_var.TW_OVERDUE}\
  $time\
 $line_break\
 $python\
@@ -54,3 +57,17 @@ style = "yellow"
 [python]
 format = "[$virtualenv]($style) "
 style = "bright-black"
+
+# Taskwarrior counts, exported before each prompt by
+# fish/user/taskwarrior.fish. A module is hidden when its count is zero.
+[env_var.TW_WIP]
+format = "[▶ $env_value]($style) "
+style = "green"
+
+[env_var.TW_TODO]
+format = "[☐ $env_value]($style) "
+style = "yellow"
+
+[env_var.TW_OVERDUE]
+format = "[! $env_value]($style) "
+style = "red"
