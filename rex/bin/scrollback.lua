@@ -21,8 +21,8 @@
 --   ESC [ n X     erase n cells: also blank space, here.
 --   ESC [ r;c H   the final cursor position, at the very end.
 --
--- Anything else is dropped. Each line becomes its plain text plus a list of
--- spans { start_byte, end_byte, style }.
+-- Anything else is dropped. Each line becomes its plain text, and each run
+-- of styled text a highlight span.
 
 local function new_style()
   return {}
@@ -96,6 +96,33 @@ local function apply_sgr(style, params)
   return style
 end
 
+-- Styles are interned: every distinct style gets one table and one key, so
+-- spans can refer to it by a small integer instead of copying tables.
+local style_list, style_ids = {}, {}
+
+local function style_key(style)
+  return table.concat({
+    tostring(style.fg), tostring(style.bg),
+    style.bold and "b" or "", style.dim and "d" or "", style.italic and "i" or "",
+    style.underline and "u" or "", style.reverse and "r" or "", style.strikethrough and "s" or "",
+  }, ",")
+end
+
+local function intern(style)
+  if next(style) == nil then return 0 end
+  local key = style_key(style)
+  local id = style_ids[key]
+  if not id then
+    id = #style_list + 1
+    style_list[id] = style
+    style_ids[key] = id
+  end
+  return id
+end
+
+local ZWSP = "\226\128\139"
+local find, sub, rep, concat = string.find, string.sub, string.rep, table.concat
+
 local function parse(data)
   -- OSC 4 ; n ; rgb:rr/gg/bb ST sets palette entry n.
   data = data:gsub("\27%]4;(%d+);rgb:(%x+)/(%x+)/(%x+)\27\\", function(n, r, g, b)
@@ -104,55 +131,106 @@ local function parse(data)
   end)
 
   -- Rex's dump ends with the cursor position and the empty rows under it.
-  data = data:gsub("\27%[%d+;%d+H$", ""):gsub("[\r\n%s]+$", "")
+  -- The ends are trimmed by hand: gsub with a `$`-anchored pattern still
+  -- tries every position in the string, which costs ~0.4 s on a full dump.
+  local last = #data
+  local cursor_at = find(data, "\27%[%d+;%d+H$", math.max(1, last - 32))
+  if cursor_at then last = cursor_at - 1 end
+  while last > 0 and find(sub(data, last, last), "^[\r\n%s]$") do
+    last = last - 1
+  end
+  data = sub(data, 1, last)
 
+  -- Zero-width spaces show as `<200b>` in a buffer. The starship prompt is
+  -- full of them: starship/pure.toml uses U+200B as the git_status symbols,
+  -- so that `*` appears without a count after it.
+  if find(data, ZWSP, 1, true) then
+    data = data:gsub(ZWSP, "")
+  end
+
+  -- `spans` is flat: row, start, end, style id, four entries per span.
   local lines, spans = {}, {}
-  local style = new_style()
+  local nspans = 0
+  local sgr_cache = {}
+  local style, sid = new_style(), 0
 
-  for raw in (data .. "\n"):gmatch("(.-)\r?\n") do
-    local text, line_spans = {}, {}
-    local len = 0
-    local pos = 1
+  local parts, nparts, len = {}, 0, 0
+  local pos, size = 1, #data
 
-    local function emit(chunk)
-      if chunk == "" then return end
-      -- Zero-width spaces show as `<200b>` in a buffer. The starship prompt is
-      -- full of them: starship/pure.toml uses U+200B as the git_status
-      -- symbols, so that `*` appears without a count after it.
-      chunk = chunk:gsub("\226\128\139", "")
-      if chunk == "" then return end
-      table.insert(text, chunk)
-      if next(style) then
-        table.insert(line_spans, { len, len + #chunk, style })
+  -- Lines are trimmed by hand too, for the same reason as above.
+  local byte = string.byte
+  local function finish_line()
+    local text = concat(parts, "", 1, nparts)
+    local last = #text
+    while last > 0 do
+      local c = byte(text, last)
+      if c ~= 32 and c ~= 9 and c ~= 13 then break end
+      last = last - 1
+    end
+    lines[#lines + 1] = last == #text and text or sub(text, 1, last)
+    nparts, len = 0, 0
+  end
+
+  while pos <= size do
+    -- The next escape or line break, whichever comes first.
+    local stop = find(data, "[\27\n]", pos)
+    local chunk_end = (stop or size + 1) - 1
+
+    if chunk_end >= pos then
+      local chunk = sub(data, pos, chunk_end)
+      if sub(chunk, -1) == "\r" then chunk = sub(chunk, 1, -2) end
+      if chunk ~= "" then
+        nparts = nparts + 1
+        parts[nparts] = chunk
+        if sid ~= 0 then
+          spans[nspans + 1], spans[nspans + 2], spans[nspans + 3], spans[nspans + 4] =
+            #lines, len, len + #chunk, sid
+          nspans = nspans + 4
+        end
+        len = len + #chunk
       end
-      len = len + #chunk
     end
 
-    while pos <= #raw do
-      local esc = raw:find("\27", pos, true)
-      if not esc then
-        emit(raw:sub(pos))
-        break
-      end
-      emit(raw:sub(pos, esc - 1))
+    if not stop then break end
 
-      local params, final, stop = raw:match("^%[([%d;:]*)(%a)()", esc + 1)
-      if params then
+    if sub(data, stop, stop) == "\n" then
+      finish_line()
+      pos = stop + 1
+    else
+      local _, seq_end, params, final = find(data, "^%[([%d;:]*)(%a)", stop + 1)
+      if seq_end then
         if final == "m" then
-          style = apply_sgr(copy(style), params:gsub(":", ";"))
+          -- Rex emits a full SGR for nearly every cell run, mostly the same
+          -- few; cache the resulting style per (current style, codes).
+          local cache_key = sid .. "|" .. params
+          local cached = sgr_cache[cache_key]
+          if cached then
+            sid = cached
+            style = sid == 0 and new_style() or style_list[sid]
+          else
+            style = apply_sgr(copy(style), (params:gsub(":", ";")))
+            sid = intern(style)
+            sgr_cache[cache_key] = sid
+          end
         elseif final == "C" or final == "X" then
-          emit(string.rep(" ", tonumber(params) or 1))
+          local blank = rep(" ", tonumber(params) or 1)
+          nparts = nparts + 1
+          parts[nparts] = blank
+          if sid ~= 0 then
+            spans[nspans + 1], spans[nspans + 2], spans[nspans + 3], spans[nspans + 4] =
+              #lines, len, len + #blank, sid
+            nspans = nspans + 4
+          end
+          len = len + #blank
         end
-        pos = stop
+        pos = seq_end + 1
       else
         -- An escape we don't know the shape of; skip just the ESC.
-        pos = esc + 1
+        pos = stop + 1
       end
     end
-
-    table.insert(lines, (table.concat(text):gsub("%s+$", "")))
-    table.insert(spans, line_spans)
   end
+  finish_line()
 
   return lines, spans
 end
@@ -161,13 +239,10 @@ end
 -- Highlights
 -- ==============================================================================
 
--- One highlight group per distinct style. The groups are defined, and
--- redefined, by `define_groups` below: `:colorscheme` clears every highlight
--- group, and the nvim config applies its colorscheme on VimEnter, after this
--- file has already run.
-local groups = {}
-local styles = {}
-
+-- One highlight group per distinct style, `RexScrollback<id>`. They are
+-- defined, and redefined, by `define_groups`: `:colorscheme` clears every
+-- highlight group, and the nvim config applies its colorscheme on VimEnter,
+-- after this file has already run.
 local function resolve(color)
   if type(color) == "number" then
     return palette[color] or vim.g["terminal_color_" .. color]
@@ -205,20 +280,9 @@ local function define_group(name, style)
 end
 
 local function define_groups()
-  for name, style in pairs(styles) do
-    define_group(name, style)
+  for id, style in ipairs(style_list) do
+    define_group("RexScrollback" .. id, style)
   end
-end
-
-local function group_for(style)
-  local key = vim.inspect(style)
-  if groups[key] then return groups[key] end
-
-  local name = "RexScrollback" .. (vim.tbl_count(groups) + 1)
-  groups[key] = name
-  styles[name] = style
-  define_group(name, style)
-  return name
 end
 
 -- ==============================================================================
@@ -239,17 +303,20 @@ vim.bo[buf].bufhidden = "wipe"
 vim.bo[buf].swapfile = false
 vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
 
+define_groups()
+
+-- The highlights are extmarks, in a span list built by `parse`. Trailing
+-- whitespace was trimmed from each line, so a span may end past it.
 local ns = vim.api.nvim_create_namespace("rex_scrollback")
-for row, line_spans in ipairs(spans) do
-  local width = #lines[row]
-  for _, span in ipairs(line_spans) do
-    local start_col, end_col = span[1], math.min(span[2], width)
-    if start_col < end_col then
-      vim.api.nvim_buf_set_extmark(buf, ns, row - 1, start_col, {
-        end_col = end_col,
-        hl_group = group_for(span[3]),
-      })
-    end
+local set_extmark = vim.api.nvim_buf_set_extmark
+local group_names = {}
+for id = 1, #style_list do group_names[id] = "RexScrollback" .. id end
+for i = 1, #spans, 4 do
+  local row, start_col, end_col = spans[i], spans[i + 1], spans[i + 2]
+  local width = #lines[row + 1]
+  if end_col > width then end_col = width end
+  if start_col < end_col then
+    set_extmark(buf, ns, row, start_col, { end_col = end_col, hl_group = group_names[spans[i + 3]] })
   end
 end
 
