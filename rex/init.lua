@@ -362,9 +362,10 @@ rex.bind("alt+space>f", "sessionizer")
 -- ==============================================================================
 
 -- Rex has no keyboard copy mode. Instead, dump the pane's screen and
--- scrollback into a scratch file and open it in nvim in a popup: vi motions,
--- search, visual mode, and `y` (nvim uses the system clipboard,
--- clipboard=unnamedplus). The popup starts at the bottom, like copy mode.
+-- scrollback, colors included, into a scratch file and show it in nvim in a
+-- popup: vi motions, search, visual mode, and `y` (nvim uses the system
+-- clipboard, clipboard=unnamedplus). The popup starts at the bottom, like copy
+-- mode. rex/bin/scrollback.lua explains how the colors are shown.
 
 rex.action{
   name = "scrollback_nvim",
@@ -375,7 +376,11 @@ rex.action{
 
     -- Large scrollback comes back in parts: the first reply carries an `id`
     -- when more remains, and blob_read returns the rest piece by piece.
+    -- `vt` keeps the colors as escape sequences; rex/bin/scrollback.lua
+    -- renders them. `unwrap` joins lines the pane wrapped, so the popup can
+    -- wrap them at its own width.
     local first, err = rex.block.call(TERMINAL, "format", {
+      format = "vt",
       trim = true,
       unwrap = true,
       max_bytes = 983040,
@@ -402,7 +407,9 @@ rex.action{
     f:close()
 
     open_popup({
-      "sh", "-c", 'nvim -c "setlocal nomodified buftype=nofile" + "$1"; rm -f "$1"', "sh", path,
+      "sh", "-c",
+      'REX_SCROLLBACK_FILE="$1" nvim -c "luafile $HOME/.config/rex/bin/scrollback.lua"; rm -f "$1"',
+      "sh", path,
     }, 0.9)
   end,
 }
