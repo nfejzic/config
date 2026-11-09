@@ -1,10 +1,10 @@
 # Taskwarrior counts for the prompt, replacing the tmux status segment
 # (tmux/bin/tw-status.fish), which Rex has no counterpart for.
 #
-# Before each prompt this exports TW_WIP, TW_TODO and TW_OVERDUE, which the
-# starship `env_var` modules in starship/pure.toml print. A zero count is
-# erased so its module disappears. Inside Rex it also reports the counts as a
-# Program Status record (OSC 7501), which shows in Rex's Activity view.
+# Before each prompt this exports TW_STATUS, the colored segment, which the
+# starship `env_var.TW_STATUS` module in starship/pure.toml prints as is.
+# Inside Rex it also reports the counts as a Program Status record (OSC 7501),
+# which shows in Rex's Activity view.
 #
 # Three `task` calls take ~40ms, too slow for every prompt, so the counts are
 # cached and recomputed only when the task database changes, or once a minute
@@ -36,14 +36,35 @@ function __tw_prompt --on-event fish_prompt
     set -g __tw_mtime (path mtime -- "$__tw_db")
     set -g __tw_checked_at $now
 
-    for pair in TW_WIP:$wip TW_TODO:$todo TW_OVERDUE:$over
-        set -l kv (string split : $pair)
-        if test "$kv[2]" -gt 0
-            set -gx $kv[1] $kv[2]
-        else
-            set -e $kv[1]
+    # The segment and its colors are the tmux one's (tmux/bin/tw-status.fish),
+    # with the same Nerd Font icons. Neither Comic Code nor Berkeley Mono has
+    # them; Rex, like Ghostty, falls back to its bundled Symbols Nerd Font.
+    # Unquoted, so fish expands the \u escapes.
+    set -l icon_wip \uf04b # nf-fa-play   (in progress)
+    set -l icon_todo \uf0ae # nf-fa-tasks  (to do)
+    set -l icon_over \uf06d # nf-fa-fire   (overdue)
+
+    # WIP color: idle / focused / overstretched.
+    set -l wip_color green
+    if test "$wip" -eq 0
+        set wip_color brblack
+    else if test "$wip" -gt 2
+        set wip_color red
+    end
+
+    # TODO color: anything overdue wins, then the number of tasks.
+    set -l todo_color red
+    if test "$over" -eq 0
+        if test "$todo" -eq 0
+            set todo_color white
+        else if test "$todo" -le 3
+            set todo_color yellow
         end
     end
+
+    set -l segment (set_color $wip_color)"$icon_wip $wip "(set_color $todo_color)"$icon_todo $todo"
+    test "$over" -gt 0; and set segment "$segment "(set_color red)"$icon_over $over"
+    set -gx TW_STATUS "$segment"(set_color normal)
 
     # The record is only for Rex. Other terminals would print the escape
     # sequence or ignore it, so it is not sent there at all.
