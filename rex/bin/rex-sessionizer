@@ -18,23 +18,45 @@
 set -l rex "$REX_BIN_DIR/rex"
 test -x "$rex"; or set rex rex
 
+# Offer every checkout, that is every directory with code in it:
+#
+# - A `.git` directory is a normal clone, unless it is a bare repository
+#   (such as sonic/emitters/.git), which holds no code and is left out.
+# - A `.git` file is a worktree, such as sonic/emitters/develop. It is offered
+#   as itself, not as the bare repository it belongs to.
+#
+# Each line is "<session name>\t<path>". Worktrees are named
+# "<repository>/<worktree>", because most repositories have a `develop`
+# worktree and the names would otherwise collide.
 set -l selected (
     fd -H -t d -t f -g ".git" --prune "$HOME/Developer" |
     while read -l gitpath
+        set gitpath (string trim -r -c / -- $gitpath)
+        set -l checkout (path dirname -- $gitpath)
+
         if test -d "$gitpath"
-            dirname "$gitpath"
+            # `core.bare` lives in the repository's own config file; reading
+            # it is much faster than running git for each repository.
+            # Some clones have no config file at all; those aren't bare.
+            if test -f $gitpath/config
+                string match -rq '^\s*bare\s*=\s*true' <$gitpath/config; and continue
+            end
+            printf '%s\t%s\n' (path basename -- $checkout) $checkout
         else
-            # A worktree's `.git` is a file pointing at the main repository's
-            # `.git/worktrees/<name>`; offer the main repository instead.
-            set -l gitdir (string replace "gitdir: " "" (cat "$gitpath"))
-            echo $gitdir | string replace -r '/\.git/worktrees/.*' ''
+            # The file reads `gitdir: <repo>/worktrees/<name>`, or
+            # `<repo>/.git/worktrees/<name>`; <repo> names the repository.
+            set -l gitdir (string replace "gitdir: " "" <$gitpath)
+            set -l repo (string replace -r '(/\.git)?/worktrees/[^/]+/?$' '' -- $gitdir)
+            printf '%s/%s\t%s\n' (path basename -- $repo) (path basename -- $checkout) $checkout
         end
-    end | sort -u | fzf
+    end | sort -u | fzf --delimiter '\t' --with-nth 1
 )
 test -n "$selected"; or exit 0
 
-# Same naming as tmux-sessionizer: the directory name, dots replaced.
-set -l name (basename "$selected" | string replace -a "." "_")
+set -l parts (string split \t -- $selected)
+# Dots replaced, like tmux-sessionizer, which needed that for tmux targets.
+set -l name (string replace -a "." "_" -- $parts[1])
+set selected $parts[2]
 
 set -l session_id ($rex session ls --json | jq -r --arg name "$name" \
     '.sessions[] | select(.label == $name) | .session_id' | head -n 1)
