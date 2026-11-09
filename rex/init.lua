@@ -12,6 +12,63 @@ local HOME = os.getenv("HOME")
 local TERMINAL = "com.superlogical.terminal"
 
 -- ==============================================================================
+-- Session history (for tmux's `switch-client -l`)
+-- ==============================================================================
+
+-- Rex has no "last session" action and no event for the app switching
+-- sessions, so we keep our own most-recently-used list. Every action in this
+-- file records the session it ran in (the pane-movement
+-- keys are pressed constantly, so the list stays fresh). Switching back then
+-- means going to the most recent session that isn't the current one.
+--
+-- The list lives in a file rather than a Lua variable, because nothing says
+-- the config's Lua state survives between actions, and it must survive a
+-- config reload anyway.
+--
+-- Known gap: a session you switch to with the mouse and leave again without
+-- pressing any of these keys is never recorded, so it is skipped.
+
+local STATE_DIR = HOME .. "/.local/state/rex"
+local SESSION_HISTORY = STATE_DIR .. "/session-history"
+local SESSION_HISTORY_MAX = 16
+
+local function read_session_history()
+  local ids = {}
+  local f = io.open(SESSION_HISTORY, "r")
+  if f then
+    for line in f:lines() do
+      if line ~= "" then table.insert(ids, line) end
+    end
+    f:close()
+  end
+  return ids
+end
+
+local function remember_session(session_id)
+  if not session_id then return end
+  local ids = read_session_history()
+  -- Most actions run in the session already at the top; skip the write.
+  if ids[1] == session_id then return end
+
+  local updated = { session_id }
+  for _, id in ipairs(ids) do
+    if id ~= session_id and #updated < SESSION_HISTORY_MAX then
+      table.insert(updated, id)
+    end
+  end
+
+  local f = io.open(SESSION_HISTORY, "w")
+  if not f then
+    rex.exec{ "mkdir", "-p", STATE_DIR }
+    f = io.open(SESSION_HISTORY, "w")
+  end
+  if f then
+    f:write(table.concat(updated, "\n"), "\n")
+    f:close()
+  end
+end
+
+-- ==============================================================================
 -- Neovim-aware pane navigation (smart-splits replacement)
 -- ==============================================================================
 
@@ -38,6 +95,7 @@ rex.action{
   title = "Focus Pane (Neovim-aware)",
   args = { direction = "string" },
   run = function(ctx, args)
+    remember_session(ctx.session_id)
     if nvim_in_foreground() then
       local nvim_keys = { left = "h", down = "j", up = "k", right = "l" }
       rex.client.queue("pane.send_key", { key = "alt+" .. nvim_keys[args.direction] })
@@ -52,6 +110,7 @@ rex.action{
   title = "Resize Pane (Neovim-aware)",
   args = { direction = "string" },
   run = function(ctx, args)
+    remember_session(ctx.session_id)
     if nvim_in_foreground() then
       local nvim_keys = { left = "h", down = "j", up = "k", right = "l" }
       rex.client.queue("pane.send_key", { key = "alt+shift+" .. nvim_keys[args.direction] })
@@ -66,6 +125,7 @@ rex.action{
   name = "smart_close",
   title = "Close Pane (Neovim-aware)",
   run = function(ctx, args)
+    remember_session(ctx.session_id)
     if nvim_in_foreground() then
       -- nvim maps <A-w> to :quit on its own window.
       rex.client.queue("pane.send_key", { key = "alt+w" })
@@ -206,11 +266,172 @@ rex.bind("alt+space>p", "notes_project")
 -- `prefix s` opened a fuzzy session chooser, which is what this does.
 rex.bind("alt+space>s", "session.switch")
 
--- alt+space now starts a sequence, so pressing it twice sends it through for
--- programs that use it themselves.
--- TODO: tmux's `prefix alt+space` switched to the last session; Rex has no
--- action for that yet.
-rex.bind("alt+space>alt+space", "pane.send_key", { key = "alt+space" })
+-- ==============================================================================
+-- Last session
+-- ==============================================================================
 
--- TODO: `prefix f` (tmux-sessionizer) is not ported. A Rex version would pick
--- a repository with fzf in a popup and then create or switch to its session.
+-- See "Session history" at the top for how the history is kept.
+rex.action{
+  name = "session_last",
+  title = "Go to Last Session",
+  keywords = "previous recent toggle switch-client",
+  run = function(ctx)
+    local live = {}
+    local list = rex.call("session.list")
+    for _, s in ipairs(list and list.sessions or {}) do
+      live[s.session_id] = true
+    end
+
+    for _, id in ipairs(read_session_history()) do
+      if id ~= ctx.session_id and live[id] then
+        remember_session(ctx.session_id)
+        remember_session(id)
+        rex.client.queue("session.select", { session_id = id })
+        return
+      end
+    end
+  end,
+}
+
+-- tmux had this on `prefix M-space`, so pressing alt+space twice toggles.
+rex.bind("alt+space>alt+space", "session_last")
+
+-- ==============================================================================
+-- Sessionizer (tmux/bin/tmux-sessionizer)
+-- ==============================================================================
+
+-- Pick a repository with fzf in a popup, then switch to its session, creating
+-- it first if needed. The picking runs in rex/bin/rex-sessionizer, but the
+-- switching must happen here: the app only accepts `session.select` from a key
+-- or the palette, unless Remote Control is turned on.
+--
+-- So this action opens the popup and waits for it to close. Rex limits an
+-- action to 30 seconds, so it waits at most 25 seconds; take longer than that
+-- to choose and the popup closes without switching.
+
+local REX = HOME .. "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+local REX_SOCKET = "unix://" .. HOME:gsub(" ", "%%20") .. "/Library/Application%20Support/rex/server.sock"
+local SESSIONIZER = HOME .. "/.config/rex/bin/rex-sessionizer"
+
+rex.action{
+  name = "sessionizer",
+  title = "Open Project Session…",
+  keywords = "sessionizer project repository fzf",
+  run = function(ctx)
+    remember_session(ctx.session_id)
+
+    local out = os.tmpname()
+    local layer, err = rex.session.new_layer{
+      bounds = { 0.1, 0.1, 0.8, 0.8 },
+      focus = true,
+      layout = rex.layout.block{
+        flavor = "com.superlogical.terminal.shell",
+        options = { command = { SESSIONIZER, out } },
+      },
+    }
+    if err then
+      os.remove(out)
+      error("opening the sessionizer failed: " .. err)
+    end
+
+    -- The server runs this without the terminal's REX_* environment, so name
+    -- the socket and session explicitly.
+    local waited = rex.exec({
+      REX, "-S", REX_SOCKET, "wait", "-s", ctx.session_id, layer.block_ids[1], "--for", "25s",
+    }, { timeout = 27 })
+    if not waited or not waited.ok then
+      -- Out of time (or the wait failed): close the popup rather than leave
+      -- an fzf behind whose choice would be ignored.
+      rex.session.close_layer{ layer_id = layer.layer_id }
+    end
+
+    local f = io.open(out, "r")
+    local dir = f and f:read("*l")
+    if f then f:close() end
+    os.remove(out)
+    if not dir or dir == "" then return end
+
+    -- Same naming as tmux-sessionizer: the directory name, dots replaced.
+    local label = dir:match("([^/]+)/?$"):gsub("%.", "_")
+
+    local target
+    local list = rex.call("session.list")
+    for _, s in ipairs(list and list.sessions or {}) do
+      if s.label == label then target = s.session_id end
+    end
+
+    if not target then
+      local created, cerr = rex.call("session.create", {
+        label = label,
+        initial_windows = {
+          {
+            layout = rex.layout.block{
+              flavor = "com.superlogical.terminal.shell",
+              options = { cwd = dir },
+            },
+          },
+        },
+      })
+      if cerr then error("creating session " .. label .. " failed: " .. cerr) end
+      target = created.session_id
+    end
+
+    remember_session(target)
+    rex.client.queue("session.select", { session_id = target })
+  end,
+}
+
+rex.bind("alt+space>f", "sessionizer")
+
+-- ==============================================================================
+-- Scrollback in Neovim (instead of tmux copy-mode-vi)
+-- ==============================================================================
+
+-- Rex has no keyboard copy mode. Instead, dump the pane's screen and
+-- scrollback into a scratch file and open it in nvim in a popup: vi motions,
+-- search, visual mode, and `y` (nvim uses the system clipboard,
+-- clipboard=unnamedplus). The popup starts at the bottom, like copy mode.
+
+rex.action{
+  name = "scrollback_nvim",
+  title = "Open Scrollback in Neovim",
+  keywords = "copy mode vi select scrollback history",
+  run = function(ctx)
+    remember_session(ctx.session_id)
+
+    -- Large scrollback comes back in parts: the first reply carries an `id`
+    -- when more remains, and blob_read returns the rest piece by piece.
+    local first, err = rex.block.call(TERMINAL, "format", {
+      trim = true,
+      unwrap = true,
+      max_bytes = 983040,
+    })
+    if err then error("reading the scrollback failed: " .. err) end
+
+    local parts = { first.content }
+    local offset = #first.content
+    while first.id do
+      local chunk, berr = rex.block.call(TERMINAL, "blob_read", {
+        id = first.id,
+        offset = offset,
+        max_bytes = 983040,
+      })
+      if berr then error("reading the scrollback failed: " .. berr) end
+      table.insert(parts, chunk.data)
+      offset = offset + #chunk.data
+      if chunk.eof or #chunk.data == 0 then break end
+    end
+
+    local path = os.tmpname()
+    local f = assert(io.open(path, "w"))
+    f:write(table.concat(parts))
+    f:close()
+
+    open_popup({
+      "sh", "-c", 'nvim -c "setlocal nomodified buftype=nofile" + "$1"; rm -f "$1"', "sh", path,
+    }, 0.9)
+  end,
+}
+
+-- tmux had copy mode on `prefix x`.
+rex.bind("alt+space>x", "scrollback_nvim")

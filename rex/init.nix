@@ -70,6 +70,9 @@ in
       force = true;
     };
 
+    # Helper scripts that init.lua's actions run (the sessionizer picker).
+    xdg.configFile."rex/bin/".source = ./bin;
+
     # Rex keeps its font in the app's own defaults, not in init.lua.
     # NOTE: Ghostty's `font-feature` list (nfejzic.ghostty.font-features) is
     # not carried over: Rex only has an on/off Ligatures setting.

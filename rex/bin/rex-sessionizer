@@ -1,0 +1,29 @@
+#!/usr/bin/env fish
+
+# Pick a git repository under ~/Developer with fzf and write its path to the
+# file given as the first argument. The `sessionizer` action in rex/init.lua
+# runs this in a popup, waits for it to exit, and then creates or switches to
+# the session; that part can't happen here, because only an action may ask the
+# Rex app to switch sessions.
+#
+# Repository discovery is the same as tmux/bin/tmux-sessionizer's, except for
+# `--prune`, which stops fd from descending into a repository once its `.git`
+# is found (seconds faster on a large ~/Developer).
+
+set -l out $argv[1]
+if test -z "$out"
+    echo "usage: rex-sessionizer OUTPUT_FILE" >&2
+    exit 2
+end
+
+fd -H -t d -t f -g ".git" --prune "$HOME/Developer" |
+    while read -l gitpath
+        if test -d "$gitpath"
+            dirname "$gitpath"
+        else
+            # A worktree's `.git` is a file pointing at the main repository's
+            # `.git/worktrees/<name>`; offer the main repository instead.
+            set -l gitdir (string replace "gitdir: " "" (cat "$gitpath"))
+            echo $gitdir | string replace -r '/\.git/worktrees/.*' ''
+        end
+    end | sort -u | fzf >$out
