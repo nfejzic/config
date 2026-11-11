@@ -17,6 +17,10 @@ if status is-interactive
     builtin source "$HOME/.config/fish/user/taskwarrior.fish"
 end
 
+if status is-interactive; and test "$TERM_PROGRAM" = WezTerm
+    builtin source "$HOME/.config/fish/user/wezterm.fish"
+end
+
 set -gx GPG_TTY (tty)
 
 if status is-interactive; and test -d $HOME/Developer/nix-template

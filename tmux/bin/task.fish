@@ -63,4 +63,6 @@ end <$temp_file
 printf '\n✓ added\n'
 sleep 0.5
 
-tmux refresh-client -S
+# Outside tmux this fails quietly; Rex and WezTerm pick up the change on
+# their own.
+tmux refresh-client -S 2>/dev/null
