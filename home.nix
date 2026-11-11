@@ -88,6 +88,8 @@ in
           mergiraf
           difftastic
           diffsitter
+
+          wezterm
         ];
       in
       builtins.filter (p: !(builtins.elem (lib.getName p) config.nfejzic.excludePackages)) allPackages;
