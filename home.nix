@@ -23,6 +23,29 @@ let
       "${pkgs._1password-gui}/Applications/1Password.app/Contents/MacOS/op-ssh-sign"
     else
       "${lib.getExe' pkgs._1password-gui "op-ssh-sign"}";
+
+  # WezTerm releases rarely, and stable nixpkgs lags months behind its main
+  # branch, so it comes from unstable. This is done here rather than with an
+  # overlay in flake.nix, so that flakes reusing this module get it too.
+  pkgsUnstable = import inputs.nixpkgs-unstable {
+    inherit (pkgs.stdenv.hostPlatform) system;
+  };
+
+  # macOS 26 and later only give apps built against SDK 26 or newer the
+  # current window chrome (larger traffic-light buttons, taller titlebar).
+  # nixpkgs builds against SDK 14.4 by default, so WezTerm got the old, smaller
+  # buttons. Adding a newer SDK to buildInputs replaces the default one.
+  #
+  # The trade-off: this build isn't in the binary cache, so WezTerm compiles
+  # locally after every nixpkgs-unstable update. SDK 26 rather than 27, since
+  # that is what Ghostty is built with and is all the new chrome needs.
+  wezterm =
+    if pkgs.stdenv.isDarwin then
+      pkgsUnstable.wezterm.overrideAttrs (old: {
+        buildInputs = old.buildInputs ++ [ pkgsUnstable.apple-sdk_26 ];
+      })
+    else
+      pkgsUnstable.wezterm;
 in
 {
   imports = [

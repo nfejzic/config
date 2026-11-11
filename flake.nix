@@ -83,7 +83,6 @@
           nixpkgs.overlays = [
             (final: prev: {
               _1password-gui = unstable._1password-gui;
-              wezterm = unstable.wezterm;
             })
           ];
 
