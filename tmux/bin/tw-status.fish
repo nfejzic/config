@@ -9,6 +9,7 @@
 set -l LBL_WIP \uf04b # nf-fa-play   (in progress)
 set -l LBL_TODO \uf0ae # nf-fa-tasks  (to do)
 set -l LBL_OVER \uf06d # nf-fa-fire   (overdue)
+set -l LBL_BLOCKED \uf056 # nf-fa-minus_circle, a no-entry sign (blocked tasks exist)
 # ----------------------------------------------------------------------------
 
 function tw
@@ -16,10 +17,14 @@ function tw
 end
 
 set -l wip (tw +ACTIVE count)
-set -l todo (tw +PENDING -WAITING count)
+# Same filters as fish/user/taskwarrior.fish: to do is only what can be
+# started now; overdue includes blocked tasks so their deadlines don't slip.
+set -l todo (tw +PENDING -WAITING -BLOCKED count)
+set -l blocked (tw +PENDING -WAITING +BLOCKED count)
 set -l over (tw +OVERDUE count)
 test -n "$wip"; or set wip 0
 test -n "$todo"; or set todo 0
+test -n "$blocked"; or set blocked 0
 test -n "$over"; or set over 0
 
 # WIP color: idle / focused / overstretched
@@ -46,5 +51,7 @@ end
 
 set -l seg " #[fg=$wc]$LBL_WIP $wip #[fg=$tc]$LBL_TODO $todo"
 test "$over" -gt 0; and set seg "$seg #[fg=red]$LBL_OVER $over"
+# A dim no-entry sign, no number: a reminder that blocked tasks exist, not a count.
+test "$blocked" -gt 0; and set seg "$seg #[fg=brightblack]$LBL_BLOCKED"
 
 printf '%s#[default]' "$seg"

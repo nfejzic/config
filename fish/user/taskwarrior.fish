@@ -6,7 +6,7 @@
 # Inside Rex it also reports the counts as a Program Status record (OSC 7501),
 # which shows in Rex's Activity view.
 #
-# Three `task` calls take ~40ms, too slow for every prompt, so the counts are
+# Four `task` calls take ~50ms, too slow for every prompt, so the counts are
 # cached and recomputed only when the task database changes, or once a minute
 # so that tasks becoming overdue show up even when nothing is edited.
 
@@ -28,7 +28,14 @@ function __tw_prompt --on-event fish_prompt
         return
     end
     set -l wip (__tw_count +ACTIVE count)
-    set -l todo (__tw_count +PENDING -WAITING count)
+    # To do counts only what can be started now, like the `next` report in
+    # task/init.nix: a long list of tasks that are stuck behind others is
+    # noise that makes the actionable ones harder to see.
+    set -l todo (__tw_count +PENDING -WAITING -BLOCKED count)
+    set -l blocked (__tw_count +PENDING -WAITING +BLOCKED count)
+    # Overdue deliberately includes blocked tasks: a deadline hidden behind a
+    # dependency is exactly the one that would slip, and it says "do the
+    # blocker now".
     set -l over (__tw_count +OVERDUE count)
 
     # Even a read-only `task count` writes to the database, so the mtime is
@@ -43,6 +50,7 @@ function __tw_prompt --on-event fish_prompt
     set -l icon_wip \uf04b # nf-fa-play   (in progress)
     set -l icon_todo \uf0ae # nf-fa-tasks  (to do)
     set -l icon_over \uf06d # nf-fa-fire   (overdue)
+    set -l icon_blocked \uf056 # nf-fa-minus_circle, a no-entry sign (blocked tasks exist)
 
     # WIP color: idle / focused / overstretched.
     set -l wip_color green
@@ -64,6 +72,11 @@ function __tw_prompt --on-event fish_prompt
 
     set -l segment (set_color $wip_color)"$icon_wip $wip "(set_color $todo_color)"$icon_todo $todo"
     test "$over" -gt 0; and set segment "$segment "(set_color red)"$icon_over $over"
+    # Blocked tasks get a dim no-entry sign and no number: enough of a
+    # reminder that more is queued up, without another count competing for
+    # attention. They join the to-do count by themselves once their blockers
+    # are done.
+    test "$blocked" -gt 0; and set segment "$segment "(set_color brblack)"$icon_blocked"
     set -gx TW_STATUS "$segment"(set_color normal)
 
     # The record is only for Rex. Other terminals would print the escape
@@ -72,6 +85,8 @@ function __tw_prompt --on-event fish_prompt
 
     set -l msg "$wip in progress, $todo to do"
     test "$over" -gt 0; and set msg "$msg, $over overdue"
+    # The Activity view is looked at on purpose, so the number is fine there.
+    test "$blocked" -gt 0; and set msg "$msg, $blocked blocked"
 
     # Resending an unchanged record could alert Rex again, so only changes go
     # out. Overdue tasks report `error`, which Rex marks for attention;
