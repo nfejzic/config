@@ -49,7 +49,14 @@ let
 in
 {
   imports = [
-    (import ./nvim/init.nix inputs)
+    # The neovim module is a function of `inputs`, so it's wrapped in a module
+    # with a stable `key`. That lets a reusing flake replace it with
+    # `disabledModules = [ "nfejzic/neovim" ]` (path-imported modules below
+    # can already be disabled by their path).
+    {
+      key = "nfejzic/neovim";
+      imports = [ (import ./nvim/init.nix inputs) ];
+    }
     ./alacritty/init.nix
     ./bat/init.nix
     ./fish/init.nix
