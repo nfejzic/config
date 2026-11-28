@@ -219,16 +219,17 @@ local task_tui = popup_action("taskwarrior-tui", { zoom = true, refresh_tasks = 
 -- ==============================================================================
 
 -- The task segment from tmux/bin/tw-status.fish, colored to nudge, not nag:
--- tasks in progress, tasks to do, and overdue tasks if there are any. The
+-- tasks in progress, tasks to do (unblocked only), overdue tasks if there are
+-- any, and a dim no-entry sign if some tasks are blocked. The
 -- icons come from the Nerd Font symbols WezTerm bundles.
 --
--- Counting runs three `task` commands through fish, ~80ms all in all, so the
+-- Counting runs four `task` commands through fish, ~100ms all in all, so the
 -- counts are cached. They are recomputed every 15 seconds, like tmux's
 -- status-interval, and right after a task popup closes.
 local tasks = { segment = {}, refreshed_at = 0 }
 
 local COUNT_TASKS = [[
-for filter in '+ACTIVE' '+PENDING -WAITING' '+OVERDUE'
+for filter in '+ACTIVE' '+PENDING -WAITING -BLOCKED' '+OVERDUE' '+PENDING -WAITING +BLOCKED'
     task rc.verbose=nothing (string split ' ' $filter) count 2>/dev/null
 end
 ]]
@@ -245,7 +246,7 @@ local function refresh_tasks()
 	for n in stdout:gmatch("%d+") do
 		table.insert(counts, tonumber(n))
 	end
-	local wip, todo, over = counts[1] or 0, counts[2] or 0, counts[3] or 0
+	local wip, todo, over, blocked = counts[1] or 0, counts[2] or 0, counts[3] or 0, counts[4] or 0
 
 	-- The colors are tmux's red, green, yellow, white and brightblack, under
 	-- WezTerm's names for the ANSI colors.
@@ -274,6 +275,11 @@ local function refresh_tasks()
 	if over > 0 then
 		table.insert(tasks.segment, { Foreground = { AnsiColor = "Maroon" } })
 		table.insert(tasks.segment, { Text = "\u{f06d} " .. over .. " " })
+	end
+	-- See fish/user/taskwarrior.fish: a dim no-entry sign, no number.
+	if blocked > 0 then
+		table.insert(tasks.segment, { Foreground = { AnsiColor = "Grey" } })
+		table.insert(tasks.segment, { Text = "\u{f056} " })
 	end
 end
 
